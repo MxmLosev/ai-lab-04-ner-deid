@@ -1,0 +1,79 @@
+{
+  "config": {
+    "model": "DeepPavlov/rubert-base-cased",
+    "seed": 123,
+    "lr": 2e-05,
+    "batch_size": 16,
+    "epochs": 10,
+    "weight_decay": 0.01,
+    "max_len": 128,
+    "strategy": "I",
+    "freeze_encoder": false,
+    "select_metric": "f1",
+    "device": "cuda"
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 1.5903057091765933,
+      "val_f1": 0.0,
+      "val_recall": 0.0
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.44333509935273063,
+      "val_f1": 0.7099567099567099,
+      "val_recall": 0.5578231292517006
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.11766651045117113,
+      "val_f1": 0.9682539682539683,
+      "val_recall": 0.9682539682539683
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.035970627433723874,
+      "val_f1": 0.9762174405436015,
+      "val_recall": 0.9773242630385488
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.019794043360484972,
+      "val_f1": 0.9853768278965128,
+      "val_recall": 0.9931972789115646
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.01453564041811559,
+      "val_f1": 0.9853768278965128,
+      "val_recall": 0.9931972789115646
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.01076398551878002,
+      "val_f1": 0.9853768278965128,
+      "val_recall": 0.9931972789115646
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.009478891371852823,
+      "val_f1": 0.9853768278965128,
+      "val_recall": 0.9931972789115646
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.009110926960905394,
+      "val_f1": 0.9853768278965128,
+      "val_recall": 0.9931972789115646
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.008513426071860723,
+      "val_f1": 0.9876265466816647,
+      "val_recall": 0.9954648526077098
+    }
+  ],
+  "best_epoch": 10,
+  "weights": "models/rubert_s123.pt"
+}
