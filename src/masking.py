@@ -1,7 +1,7 @@
 def resolve_spans(entities, text):
     valid, dropped = [], []
     for e in sorted(entities, key=lambda e: (e["start"], -e["end"])):
-        if e["start"] < 0 or e["end"] > len(text) or e["start"] >= e["end"]:
+        if e["start"] < 0 or e["end"] > len(text) or e["start"] >= e["end"] or ("text" in e and text[e["start"]: e["end"]] != e["text"]):
             dropped.append(e)
             continue
         if valid and e["start"] < valid[-1]["end"]:

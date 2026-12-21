@@ -32,7 +32,7 @@ ORGS = ["ГБУЗ «Учебная больница»", "ООО «Учебная
 
 DATE_FORMATS = ["%d.%m.%Y", "%d.%m.%Y", "%d.%m.%Y", "%d/%m/%Y", "%d %B %Y г.", "%Y-%m-%d"]
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
-PHONE_FORMATS = ["+7 9{n2} {n3}-{n2}-{n2}", "8 (9{n2}) {n3}-{n2}-{n2}", "+7 9{n2} {n3} {n2} {n2}", "9{n2} {n3} {n2} {n2}", "+7-9{n2}-{n3}-{n2}-{n2}"]
+PHONE_FORMATS = ["+7 9{a} {b}-{c}-{d}", "8 (9{a}) {b}-{c}-{d}", "+7 9{a} {b} {c} {d}", "9{a} {b}-{c}-{d}", "+7-9{a}-{b}-{c}-{d}", "8 9{a} {b} {c} {d}"]
 
 
 def to_cyrillic_month(date):
@@ -176,7 +176,8 @@ def build_patient(rng, used_names, used_values):
     city = rng.choice(CITIES)
     street = rng.choice(STREETS)
     while True:
-        phone = f"900 00{rng.randrange(0, 10)}-{rng.randrange(0, 100):02d}-{rng.randrange(0, 100):02d}"
+        parts = {"a": f"{rng.randrange(0, 100):02d}", "b": f"{rng.randrange(0, 1000):03d}", "c": f"{rng.randrange(0, 100):02d}", "d": f"{rng.randrange(0, 100):02d}"}
+        phone = rng.choice(PHONE_FORMATS).format(**parts)
         if phone not in used_values:
             break
     while True:
@@ -207,6 +208,17 @@ def build_patient(rng, used_names, used_values):
     }
 
 
+def age_c(rng):
+    years = rng.randrange(1, 18)
+    return f"{years} {year_word(years)}" if rng.random() < 0.5 else f"{years} мес."
+
+
+def year_word(age):
+    if age % 100 in (11, 12, 13, 14):
+        return "лет"
+    return {1: "год", 2: "года", 3: "года", 4: "года"}.get(age % 10, "лет")
+
+
 def date_str(rng, date):
     fmt = rng.choice(DATE_FORMATS)
     if "%B" in fmt:
@@ -235,8 +247,8 @@ def fill(rng, patient, template_id, text, record_id, split, group):
         "name_dat": nf["dat"],
         "date": date_str(rng, birth),
         "date2": date_str(rng, birth2),
-        "age": f"{patient['age']} лет" if patient["age"] % 10 in {2, 3, 4} and patient["age"] // 10 != 1 else (f"{patient['age']} год" if patient["age"] % 10 == 1 and patient["age"] // 10 != 1 else f"{patient['age']} лет"),
-        "age_c": f"{rng.randrange(1, 18)} лет" if rng.random() < 0.5 else f"{rng.randrange(1, 18)} мес.",
+        "age": f"{patient['age']} {year_word(patient['age'])}",
+        "age_c": age_c(rng),
         "phone": patient["phone"],
         "email": patient["email"],
         "polis": patient["polis"],
@@ -295,7 +307,7 @@ def generate(seed=SEED):
         for tid, text in NEGATIVE_TEMPLATES:
             for k in range(NEG_PER_TEMPLATE[split]):
                 counter += 1
-                records.append({"id": f"r{counter:04d}", "split": split, "group": f"neg_{tid}", "template": tid, "text": text, "entities": []})
+                records.append({"id": f"r{counter:04d}", "split": split, "group": f"neg_{split}_{tid}", "template": tid, "text": text, "entities": []})
     return records
 
 
