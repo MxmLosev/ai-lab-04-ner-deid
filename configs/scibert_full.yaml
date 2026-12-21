@@ -1,0 +1,10 @@
+model: allenai/scibert_scivocab_uncased
+seed: 42
+lr: 0.00002
+batch_size: 16
+epochs: 10
+weight_decay: 0.01
+max_len: 512
+strategy: I
+freeze_encoder: false
+select_metric: f1

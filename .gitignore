@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+runs/
+*.log
+models/*
+!models/*.pt
