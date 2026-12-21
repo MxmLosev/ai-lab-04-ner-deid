@@ -11,7 +11,7 @@ import torch
 from sklearn.metrics import ConfusionMatrixDisplay
 
 from align import predict_record
-from corpus import TYPES
+from corpus import LABELS, TYPES
 from metrics import bootstrap_f1, score_records, token_accuracy
 from rules import rule_entities
 from train import load_records
@@ -25,7 +25,7 @@ def predict_model(tag):
     from transformers import AutoModelForTokenClassification, AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(cfg["model"], use_fast=True)
-    model = AutoModelForTokenClassification.from_pretrained(cfg["model"], num_labels=17)
+    model = AutoModelForTokenClassification.from_pretrained(cfg["model"], num_labels=len(LABELS))
     model.load_state_dict(torch.load(ROOT / run["weights"], map_location="cpu"))
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device).eval()

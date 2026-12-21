@@ -107,13 +107,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--seed", type=int, default=None)
     args = parser.parse_args()
     cfg = yaml.safe_load((ROOT / args.config).read_text(encoding="utf-8"))
+    if args.seed is not None:
+        cfg["seed"] = args.seed
     cfg["device"] = "cuda" if torch.cuda.is_available() else "cpu"
-    run_dir = ROOT / run_dir
+    run_dir = ROOT / "runs" / args.tag
     run_dir.mkdir(parents=True, exist_ok=True)
     model, tokenizer, data, history, best_epoch = train(cfg, run_dir)
     out = ROOT / "models" / f"{args.tag}.pt"
     torch.save(model.state_dict(), out)
     (run_dir / "history.json").write_text(json.dumps({"config": cfg, "history": history, "best_epoch": best_epoch, "weights": str(out.relative_to(ROOT)).replace("\\", "/")}, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"best epoch {best_epoch}, saved {out}")
+
+
+if __name__ == "__main__":
+    main()

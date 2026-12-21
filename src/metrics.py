@@ -66,7 +66,7 @@ def score_records(golds, preds):
                 continue
             per[p["type"]]["fp"] += 1
             examples["spurious"].append((rid, p))
-    result = {t: prf(**per[t]) for t in TYPES}
+    result = {t: prf(per[t]["tp"], per[t]["fp"], per[t]["fn"]) for t in TYPES}
     tp = sum(v["tp"] for v in result.values())
     fp = sum(v["fp"] for v in result.values())
     fn = sum(v["fn"] for v in result.values())

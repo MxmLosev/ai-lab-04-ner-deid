@@ -91,26 +91,35 @@ def long_text_example(tag):
     text, entities = "", []
     for r in test:
         start = len(text)
-        text += r["text"] + "\n"
+        text += r["text"] + chr(10)
         entities += [{**e, "start": e["start"] + start, "end": e["end"] + start} for e in r["entities"]]
     words = tokenize_words(text)
     rec = {"text": text, "tokens": [w[0] for w in words], "token_spans": [[w[1], w[2]] for w in words]}
-    full, _ = predict_record(model, tokenizer, rec, cfg["max_len"])
+    found = {}
+    for mode in ("stride", "sentence", "line"):
+        ents, _ = predict_record(model, tokenizer, rec, cfg["max_len"], mode=mode)
+        found[mode] = len(entities) - len(missed_entities(entities, ents))
     cut = {"text": text, "tokens": rec["tokens"][: cfg["max_len"] - 2], "token_spans": rec["token_spans"][: cfg["max_len"] - 2]}
     truncated, _ = predict_record(model, tokenizer, cut, cfg["max_len"])
-    limit = rec["token_spans"][cfg["max_len"] - 3][1]
-    in_window = [e for e in entities if e["end"] <= limit]
-    missed_trunc = [e for e in in_window if (e["type"], e["start"], e["end"]) not in {(x["type"], x["start"], x["end"]) for x in truncated}]
-    missed_full = [e for e in entities if (e["type"], e["start"], e["end"]) not in {(x["type"], x["start"], x["end"]) for x in full}]
-    masked, mapping, dropped = mask(text, full)
+    in_window = [e for e in entities if e["end"] <= rec["token_spans"][cfg["max_len"] - 3][1]]
+    n_trunc = len(in_window) - len(missed_entities(in_window, truncated))
+    windowed, _ = predict_record(model, tokenizer, rec, cfg["max_len"], mode="line")
+    masked, mapping, dropped = mask(text, windowed)
     return {
+        "source_text": text[:420], "gold": entities, "pred": windowed,
         "tokens": len(rec["tokens"]), "window_tokens": cfg["max_len"] - 2,
         "entities": len(entities), "entities_in_first_window": len(in_window),
-        "found_windowed": len(entities) - len(missed_full), "missed_windowed": len(missed_full),
-        "found_in_first_window_truncated": len(in_window) - len(missed_trunc), "missed_in_first_window": len(missed_trunc),
-        "entities_beyond_first_window_lost_by_truncation": len(entities) - len(in_window),
+        "found_truncated": n_trunc, "lost_by_truncation": len(entities) - n_trunc,
+        "found_stride_windows": found["stride"], "missed_stride_windows": len(entities) - found["stride"],
+        "found_sentence_windows": found["sentence"], "missed_sentence_windows": len(entities) - found["sentence"],
+        "found_one_note_windows": found["line"], "missed_one_note_windows": len(entities) - found["line"],
         "masked": masked, "mapping": mapping,
     }
+
+
+def missed_entities(gold, pred):
+    keys = {(x["type"], x["start"], x["end"]) for x in pred}
+    return [e for e in gold if (e["type"], e["start"], e["end"]) not in keys]
 
 
 def subtoken_example(tags):
@@ -119,73 +128,70 @@ def subtoken_example(tags):
     for r in load_records():
         for e in r["entities"]:
             for tok, (s, _) in zip(r["tokens"], r["token_spans"]):
-                if s == e["start"] and r["text"][s: e["end"]] == tok:
+                if tok.isalpha() and s >= e["start"] and _ <= e["end"]:
                     pieces = tokenizer.tokenize(tok)
                     if best is None or len(pieces) > best["pieces_count"]:
                         best = {"token": tok, "type": e["type"], "pieces": pieces, "pieces_count": len(pieces), "text": r["text"]}
     return best
 
 
-def collect_examples(tags, probes, long_info, conflicts, cmp, test, preds):
-    import sys
+def collect_examples(sources, probes, long_info, cmp):
+    main, other = list(sources)
+    test_main, preds_main = sources[main]
+    test_other, preds_other = sources[other]
+    ex = score_records([r["entities"] for r in test_main], preds_main)["examples"]
+    ex_other = score_records([r["entities"] for r in test_other], preds_other)["examples"]
+    rub = probes[main]
+    out, used = [], set()
 
-    sys.path.insert(0, str(Path(__file__).parent))
-    from metrics import score_records as sr
+    def add(cat, rid, text, gold, pred, note, source):
+        if (cat, rid) in used:
+            return
+        used.add((cat, rid))
+        masked, _, _ = mask(text, pred)
+        out.append({"n": len(out) + 1, "category": cat, "source": source, "record": rid, "text": text, "gold": gold, "pred": pred, "masked": masked, "note": note})
 
-    res = sr([r["entities"] for r in test], preds)
-    ex = res["examples"]
-    rub = probes[tags[0]]
-    sci = probes.get(tags[1], [])
-    scibert_map = {p["id"]: p for p in sci}
-    out = []
-
-    def add(num, cat, text, gold, pred, note, source):
-        masked, mapping, dropped = mask(text, pred)
-        out.append({"n": len(out) + 1, "category": cat, "source": source, "text": text, "gold": gold, "pred": pred, "masked": masked, "note": note})
-
-    if ex["missed"]:
-        rid, g = ex["missed"][0]
-        r = test[rid]
-        add(1, "missed_entity", r["text"], r["entities"], preds[rid], f"Пропущена сущность «{g['text']}» ({g['type']}).", f"тест, запись {r['id']}")
-    else:
-        p = next((p for p in rub if any(g not in p["pred"] for g in p["gold"])), rub[1])
-        add(1, "missed_entity", p["text"], p["gold"], p["pred"], "Пропущена сущность на пробе.", f"проба {p['id']}")
+    rid, g = ex["missed"][0]
+    add("missed_entity", rid, test_main[rid]["text"], test_main[rid]["entities"], preds_main[rid], f"Пропущено «{g['text']}» ({g['type']}): персональные данные остаются в тексте после маскирования.", "тест, RuBERT")
     if ex["wrong_type"]:
         rid, g, p = ex["wrong_type"][0]
-        r = test[rid]
-        add(2, "wrong_type", r["text"], r["entities"], preds[rid], f"Истинный тип {g['type']}, предсказан {p['type']} для «{g['text']}».", f"тест, запись {r['id']}")
+        add("wrong_type", rid, test_main[rid]["text"], test_main[rid]["entities"], preds_main[rid], f"Истинный тип {g['type']}, предсказан {p['type']}: «{g['text']}».", "тест, RuBERT")
     else:
-        p = next((p for p in rub + list(scibert_map.values()) if any(x["type"] != g["type"] and x["start"] == g["start"] for x in p["pred"] for g in p["gold"])), rub[1])
-        add(2, "wrong_type", p["text"], p["gold"], p["pred"], "Неверный тип на пробе.", f"проба {p['id']}")
-    if ex["boundary"]:
-        rid, g, near, kind = ex["boundary"][0]
-        r = test[rid]
-        add(3, "boundary", r["text"], r["entities"], preds[rid], f"Граница {kind}: эталон «{g['text']}» [{g['start']}:{g['end']}], предсказание {[x['text'] for x in near]}.", f"тест, запись {r['id']}")
-    st = subtoken_example(tags)
-    add(4, "subtokens", st["text"], [], [], f"Слово «{st['token']}» ({st['type']}) разбивается токенизатором на {st['pieces_count']} подтокенов: {st['pieces']}.", "тест, разбор токенизатора")
-    amb = next((p for p in rub if p["id"] in ("probe10", "probe11", "probe16") and p["pred"]), None) or rub[10]
-    add(5, "ambiguous_number", amb["text"], amb["gold"], amb["pred"], "Числа без контекста (палата, доза, год) неотличимы от идентификаторов и дат по форме; модель опирается только на контекст.", f"проба {amb['id']}")
-    if conflicts:
-        c = conflicts[0]
-        pr = next((p for x, p in zip(test, preds) if x["id"] == c["id"]), [])
-        note = f"Правило: {c['rule']}. Модель: {[(x['type'], x['text']) for x in pr]}."
-    else:
-        c, note = {"id": test[0]["id"], "text": test[0]["text"]}, "На тесте расхождений между правилами и моделью нет."
-    r = next(x for x in test if x["id"] == c["id"])
-    add(6, "regex_vs_model", r["text"], r["entities"], preds[rid], note + f" Всего расхождений на тесте: {cmp['rule_model_conflicts']}.", f"тест, запись {r['id']}")
-    add(7, "long_text", "", [], [], f"Текст из {long_info['tokens']} токенов при окне {long_info['window_tokens']}: без окон теряются все сущности за пределами первого окна ({long_info['entities_beyond_first_window_lost_by_truncation']} шт.), оконный режим пропускает {long_info['missed_windowed']} из {long_info['entities']}.", "склейка 14 записей теста")
-    clin = next((p for p in rub + list(scibert_map.values()) if p["id"] in ("probe12", "probe13", "probe14") and p["pred"]), None)
-    if clin:
-        add(8, "clinical_term_fp", clin["text"], [], clin["pred"], "Эпонимы и шкалы в клинических терминах выглядят как фамилии; эталонных сущностей в тексте нет, любое срабатывание — ложное.", f"проба {clin['id']}")
-    else:
-        add(8, "clinical_term_fp", rub[12]["text"], [], [], "На пробах с эпонимами ложных срабатываний нет; риск остаётся за счёт схожести с фамилиями.", "проба probe13")
-    extra = ex["missed"][1:4] + ex["spurious"][:3] + ex["boundary"][1:2]
-    for item in extra:
-        rid = item[0]
-        r = test[rid]
-        kind = "missed_entity" if isinstance(item[1], dict) and len(item) == 2 else ("spurious" if len(item) == 2 else "boundary")
-        add(9, kind, r["text"], r["entities"], preds[rid], "Дополнительный пример из теста.", f"тест, запись {r['id']}")
+        rid, g, p = ex_other["wrong_type"][0]
+        add("wrong_type", rid, test_other[rid]["text"], test_other[rid]["entities"], preds_other[rid], f"Истинный тип {g['type']}, предсказан {p['type']}: «{g['text']}».", "тест, SciBERT с замороженным энкодером")
+    rid, g, near, kind = ex["boundary"][0]
+    add("boundary", rid, test_main[rid]["text"], test_main[rid]["entities"], preds_main[rid], f"Граница уже эталона ({kind}): эталон «{g['text']}», предсказание «{near[0]['text']}»; предлог остался вне маркера.", "тест, RuBERT")
+    st = subtoken_example([main])
+    r = next(x for x in load_records() if x["text"] == st["text"])
+    add("subtokens", r["id"], r["text"], r["entities"], [], f"Слово «{st['token']}» ({st['type']}) разбивается токенизатором на {st['pieces_count']} подтокенов: {st['pieces']}.", "тест, токенизатор RuBERT")
+    sp = next((x for x in ex["spurious"] if "рост" in test_main[x[0]]["text"]), None)
+    if sp:
+        rid, p = sp
+        add("ambiguous_number", rid, test_main[rid]["text"], test_main[rid]["entities"], preds_main[rid], f"Ложное срабатывание: «{p['text']}» принято за {p['type']}. Число с единицей измерения по форме неотличимо от возраста, модель опирается только на контекст.", "тест, RuBERT")
+    conflict = next((x for x in rub if x["gold"] and any(g not in x["pred"] for g in x["gold"]) and rule_entities(x["text"])), None)
+    if conflict:
+        add("regex_vs_model", conflict["id"], conflict["text"], conflict["gold"], conflict["pred"], f"Правило находит {[(e['type'], e['text']) for e in rule_entities(conflict['text'])]}, модель формат пропустила. На тесте расхождений нет ({cmp['rule_model_conflicts']}); на пробах объединение с правилами подняло полноту с {cmp['probes']['rubert']['recall']} до {cmp['probes']['union']['recall']}, число лишних предсказаний: {cmp['probes']['rubert']['fp']} → {cmp['probes']['union']['fp']}.", f"проба {conflict['id']}")
+    text = long_info["source_text"]
+    add("long_text", "long", text, [e for e in long_info["gold"] if e["end"] <= len(text)], [e for e in long_info["pred"] if e["end"] <= len(text)], f"Фрагмент текста из {long_info['tokens']} токенов при окне {long_info['window_tokens']}. Усечение теряет {long_info['lost_by_truncation']} из {long_info['entities']} сущностей; окна с фиксированным шагом пропускают {long_info['missed_stride_windows']}, окна по предложениям — {long_info['missed_sentence_windows']}, одна запись на окно — {long_info['missed_one_note_windows']}.", "склейка 14 записей теста")
+    clin = next((x for x in rub if x["category"].startswith("clinical") and x["pred"]), None)
+    add("clinical_term_fp", clin["id"], clin["text"], [], clin["pred"], "Эпонимы в клинических терминах совпадают по форме с фамилиями в родительном падеже: ложные срабатывания ИМЯ. Для обезличивания это безопасная ошибка (лишний маркер), но она искажает клинический смысл.", f"проба {clin['id']}")
+    for rid, g in ex["missed"][1:]:
+        add("missed_entity", rid, test_main[rid]["text"], test_main[rid]["entities"], preds_main[rid], f"Пропущено «{g['text']}» ({g['type']}).", "тест, RuBERT")
+    for rid, p in [x for x in ex["spurious"] if "рост" not in test_main[x[0]]["text"]][:2]:
+        add("spurious", rid, test_main[rid]["text"], test_main[rid]["entities"], preds_main[rid], f"Лишнее срабатывание «{p['text']}» с типом {p['type']}: число без единицы измерения отнесено к дате или возрасту.", "тест, RuBERT")
+    for rid, g, near, kind in ex_other["boundary"][:1]:
+        add("boundary", rid, test_other[rid]["text"], test_other[rid]["entities"], preds_other[rid], f"Граница ({kind}) у SciBERT: эталон «{g['text']}», предсказание {[x['text'] for x in near]}.", "тест, SciBERT с замороженным энкодером")
     return out
+
+
+def write_markdown(examples, path):
+    lines = ["# Галерея обезличенных ошибок", "", "Сгенерировано `src/analyze.py`. Все тексты синтетические. Графический вариант — `errors.png`, машинный — `errors.json`.", ""]
+    for e in examples:
+        lines += [f"## {e['n']}. {e['category']} — {e['source']}", "", "**До:** " + mark(e["text"], e["gold"]), ""]
+        if e["pred"]:
+            lines += ["**Предсказание модели:** " + mark(e["text"], e["pred"]), ""]
+        lines += ["**После маскирования:** `" + (e["masked"] or "(текст не изменён)") + "`", "", e["note"], ""]
+    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def render_gallery(examples, out_png):
@@ -193,11 +199,13 @@ def render_gallery(examples, out_png):
     bold = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", 24)
     lines_total = []
     for e in examples:
+        before = mark(e["text"], e["gold"]).replace("\n", " ⏎ ")
+        after = (e["masked"] or "(текст не изменён)").replace("\n", " ⏎ ")
         lines_total.append((bold, f"{e['n']}. {e['category']} — {e['source']}"))
-        lines_total.append((font, f"До:    {mark(e['text'], e['gold'])}"))
+        lines_total.append((font, f"До:    {before}"))
         if e["pred"]:
-            lines_total.append((font, f"Модель: {mark(e['text'], e['pred'])}"))
-        lines_total.append((font, f"После: {e['masked'] or '(текст не изменён)'}"))
+            lines_total.append((font, f"Модель: {mark(e['text'], e['pred']).replace(chr(10), ' ⏎ ')}"))
+        lines_total.append((font, f"После: {after}"))
         lines_total.append((font, e["note"]))
         lines_total.append((font, ""))
     dummy = ImageDraw.Draw(Image.new("RGB", (1, 1)))
@@ -229,22 +237,32 @@ def main():
     parser.add_argument("--other", default="scibert_head_s42")
     args = parser.parse_args()
     test, preds, _, _, _ = predict_model(args.main)
+    _, preds_other, _, _, _ = predict_model(args.other)
     cmp, rules, conflicts = comparison(test, preds)
     probes = probe_predictions([args.main, args.other])
+    pr = probes[args.main]
+    gold = [x["gold"] for x in pr]
+    rule_pred = [rule_entities(x["text"]) for x in pr]
+    model_pred = [x["pred"] for x in pr]
+    cmp["probes"] = {}
+    for name, p in (("rules", rule_pred), ("rubert", model_pred), ("union", [union_entities(a, b) for a, b in zip(model_pred, rule_pred)])):
+        m = score_records(gold, p)["micro"]
+        cmp["probes"][name] = {"precision": round(m["precision"], 4), "recall": round(m["recall"], 4), "f1": round(m["f1"], 4), "tp": m["tp"], "fp": m["fp"], "fn": m["fn"]}
     long_info = long_text_example(args.main)
-    examples = collect_examples([args.main, args.other], probes, long_info, conflicts, cmp, test, preds)
+    examples = collect_examples({args.main: (test, preds), args.other: (test, preds_other)}, probes, long_info, cmp)
     (ROOT / "reports" / "comparison.json").write_text(json.dumps(cmp, ensure_ascii=False, indent=2), encoding="utf-8")
     (ROOT / "reports" / "probes.json").write_text(json.dumps(probes, ensure_ascii=False, indent=2), encoding="utf-8")
-    (ROOT / "reports" / "long_text.json").write_text(json.dumps({k: v for k, v in long_info.items() if k != "masked"}, ensure_ascii=False, indent=2), encoding="utf-8")
+    (ROOT / "reports" / "long_text.json").write_text(json.dumps({k: v for k, v in long_info.items() if k not in ("masked", "mapping")}, ensure_ascii=False, indent=2), encoding="utf-8")
     (ROOT / "galleries").mkdir(exist_ok=True)
     (ROOT / "galleries" / "errors.json").write_text(json.dumps(examples, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_markdown(examples, ROOT / "galleries" / "errors.md")
     render_gallery(examples, ROOT / "galleries" / "errors.png")
     with open(ROOT / "data" / "masked_examples.jsonl", "w", encoding="utf-8") as f:
         for e in examples:
             f.write(json.dumps({"n": e["n"], "category": e["category"], "before": e["text"], "after": e["masked"]}, ensure_ascii=False) + "\n")
     print(json.dumps({k: v["micro"] for k, v in cmp.items() if k in ("rules", "rubert", "union")}, indent=1))
-    print("conflicts", cmp["rule_model_conflicts"], "examples", len(examples))
-    print({k: v for k, v in long_info.items() if k not in ("masked", "mapping")})
+    print("conflicts", cmp["rule_model_conflicts"], "examples", len(examples), [e["category"] for e in examples])
+    print({k: v for k, v in long_info.items() if k not in ("masked", "mapping", "source_text", "gold", "pred")})
 
 
 if __name__ == "__main__":
